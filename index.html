@@ -1,0 +1,271 @@
+﻿<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>Object Detector Mobile</title>
+<style>
+  * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  body { margin: 0; background: #121212; color: #fff; display: flex; flex-direction: column; align-items: center; padding: 10px; }
+  h3 { margin: 5px 0 10px; font-size: 18px; color: #00e676; }
+  .video-box { position: relative; width: 100%; max-width: 540px; background: #000; border-radius: 10px; overflow: hidden; border: 2px solid #333; touch-action: none; }
+  video { display: block; width: 100%; height: auto; }
+  canvas#overlay { position: absolute; top: 0; left: 0; width: 100%; height: 100%; }
+  .controls { width: 100%; max-width: 540px; display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; margin-top: 10px; }
+  button, label.btn { background: #262626; color: #fff; border: 1px solid #444; padding: 12px 8px; border-radius: 8px; font-size: 14px; font-weight: 600; text-align: center; cursor: pointer; user-select: none; }
+  button:active { background: #383838; }
+  button.active { background: #004d26; border-color: #00e676; color: #00e676; }
+  button.primary { background: #00c853; color: #000; border: none; grid-column: span 2; font-size: 16px; }
+  button.primary.stop { background: #ff5252; color: #fff; }
+  .sliders { width: 100%; max-width: 540px; background: #1e1e1e; padding: 10px 14px; border-radius: 8px; margin-top: 10px; }
+  .slider-row { display: flex; flex-direction: column; margin-bottom: 8px; }
+  .slider-row:last-child { margin-bottom: 0; }
+  .slider-header { display: flex; justify-content: space-between; font-size: 13px; color: #ccc; margin-bottom: 4px; }
+  input[type=range] { width: 100%; accent-color: #00e676; }
+  .status { margin-top: 8px; font-size: 12px; color: #888; text-align: center; }
+</style>
+</head>
+<body>
+<h3>🎥 Object Detector</h3>
+<div class="video-box" id="videoBox">
+  <video id="video" playsinline autoplay muted></video>
+  <canvas id="overlay"></canvas>
+</div>
+<div class="controls">
+  <button id="btnStart" class="primary">▶ Запустить камеру</button>
+  <button id="btnCam">🔄 Камера: Задняя</button>
+  <button id="btnReset">🔲 Сброс зоны</button>
+  <label class="btn">🎵 Выбрать звук<input type="file" id="soundInput" accept="audio/*" hidden></label>
+  <button id="btnSave">💾 Фото: ВЫКЛ</button>
+  <button id="btnTg">✈️ Telegram: ВЫКЛ</button>
+  <button id="btnTestSound">🔊 Тест звука</button>
+</div>
+<div class="sliders">
+  <div class="slider-row">
+    <div class="slider-header"><span>Чувствительность (Мин. размер)</span><span id="sizeVal">1500</span></div>
+    <input type="range" id="minSize" min="100" max="20000" step="100" value="1500">
+  </div>
+  <div class="slider-row">
+    <div class="slider-header"><span>Пауза между сигналами (сек)</span><span id="coolVal">3</span></div>
+    <input type="range" id="cooldown" min="0" max="60" step="1" value="3">
+  </div>
+</div>
+<div class="status" id="statusText">Готов к работе. Нажмите «Запустить камеру».</div>
+<audio id="customAudio"></audio>
+<script>
+const video = document.getElementById('video');
+const overlay = document.getElementById('overlay');
+const ctx = overlay.getContext('2d');
+const procCanvas = document.createElement('canvas');
+const procCtx = procCanvas.getContext('2d', { willReadFrequently: true });
+
+let stream = null, running = false, facingMode = 'environment';
+let prevGray = null, lastAlertTime = 0, wakeLock = null;
+let roi = JSON.parse(localStorage.getItem('od_roi') || 'null');
+let savePhotos = localStorage.getItem('od_save') === 'true';
+let tgEnabled = localStorage.getItem('od_tg_on') === 'true';
+let tgToken = localStorage.getItem('od_tg_token') || '';
+let tgChatId = localStorage.getItem('od_tg_chat') || '';
+let customSoundUrl = null;
+
+const minSizeEl = document.getElementById('minSize');
+const coolEl = document.getElementById('cooldown');
+minSizeEl.value = localStorage.getItem('od_size') || 1500;
+coolEl.value = localStorage.getItem('od_cool') || 3;
+document.getElementById('sizeVal').textContent = minSizeEl.value;
+document.getElementById('coolVal').textContent = coolEl.value;
+
+function updateButtons() {
+  const bSave = document.getElementById('btnSave');
+  bSave.textContent = savePhotos ? '💾 Фото: ВКЛ' : '💾 Фото: ВЫКЛ';
+  bSave.classList.toggle('active', savePhotos);
+  const bTg = document.getElementById('btnTg');
+  bTg.textContent = tgEnabled ? '✈️ Telegram: ВКЛ' : '✈️ Telegram: ВЫКЛ';
+  bTg.classList.toggle('active', tgEnabled);
+  document.getElementById('btnCam').textContent = facingMode === 'environment' ? '🔄 Камера: Задняя' : '🔄 Камера: Фронт';
+}
+updateButtons();
+
+minSizeEl.oninput = () => { document.getElementById('sizeVal').textContent = minSizeEl.value; localStorage.setItem('od_size', minSizeEl.value); };
+coolEl.oninput = () => { document.getElementById('coolVal').textContent = coolEl.value; localStorage.setItem('od_cool', coolEl.value); };
+
+document.getElementById('soundInput').onchange = (e) => {
+  const file = e.target.files;
+  if (file) {
+    customSoundUrl = URL.createObjectURL(file);
+    document.getElementById('customAudio').src = customSoundUrl;
+    document.getElementById('statusText').textContent = 'Звук: ' + file.name;
+  }
+};
+
+function playAlertSound() {
+  if (customSoundUrl) {
+    const audio = document.getElementById('customAudio');
+    audio.currentTime = 0;
+    audio.play().catch(() => {});
+  } else {
+    try {
+      const ac = new (window.AudioContext || window.webkitAudioContext)();
+      const osc = ac.createOscillator();
+      osc.type = 'sine'; osc.frequency.value = 880;
+      osc.connect(ac.destination); osc.start();
+      setTimeout(() => { osc.stop(); ac.close(); }, 250);
+    } catch (e) {}
+  }
+}
+document.getElementById('btnTestSound').onclick = playAlertSound;
+
+document.getElementById('btnSave').onclick = () => { savePhotos = !savePhotos; localStorage.setItem('od_save', savePhotos); updateButtons(); };
+document.getElementById('btnReset').onclick = () => { roi = null; localStorage.removeItem('od_roi'); };
+
+document.getElementById('btnTg').onclick = () => {
+  if (tgEnabled) { tgEnabled = false; localStorage.setItem('od_tg_on', 'false'); updateButtons(); return; }
+  const t = prompt('Введите Bot Token (от @BotFather):', tgToken);
+  if (!t) return;
+  const c = prompt('Введите Chat ID (от @userinfobot):', tgChatId);
+  if (!c) return;
+  tgToken = t.trim(); tgChatId = c.trim(); tgEnabled = true;
+  localStorage.setItem('od_tg_token', tgToken);
+  localStorage.setItem('od_tg_chat', tgChatId);
+  localStorage.setItem('od_tg_on', 'true');
+  updateButtons();
+};
+
+async function startCamera() {
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  prevGray = null;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: facingMode }, audio: false });
+    video.srcObject = stream;
+    await video.play();
+    overlay.width = video.videoWidth;
+    overlay.height = video.videoHeight;
+    procCanvas.width = 320;
+    procCanvas.height = Math.round(320 * (video.videoHeight / video.videoWidth));
+    running = true;
+    const btn = document.getElementById('btnStart');
+    btn.textContent = '⏹ Остановить'; btn.classList.add('stop');
+    document.getElementById('statusText').textContent = 'Слежение активно...';
+    if ('wakeLock' in navigator) { try { wakeLock = await navigator.wakeLock.request('screen'); } catch (e) {} }
+    requestAnimationFrame(processLoop);
+  } catch (err) {
+    alert('Ошибка доступа к камере: ' + err.message);
+  }
+}
+
+function stopCamera() {
+  running = false;
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  if (wakeLock) { wakeLock.release().catch(() => {}); wakeLock = null; }
+  const btn = document.getElementById('btnStart');
+  btn.textContent = '▶ Запустить камеру'; btn.classList.remove('stop');
+  document.getElementById('statusText').textContent = 'Остановлено.';
+}
+
+document.getElementById('btnStart').onclick = () => running ? stopCamera() : startCamera();
+document.getElementById('btnCam').onclick = () => {
+  facingMode = facingMode === 'environment' ? 'user' : 'environment';
+  updateButtons();
+  if (running) startCamera();
+};
+
+// Выделение зоны пальцем / мышкой
+let drawing = false, startX = 0, startY = 0;
+function getRelCoords(e) {
+  const rect = overlay.getBoundingClientRect();
+  const clientX = e.touches ? e.touches.clientX : e.clientX;
+  const clientY = e.touches ? e.touches.clientY : e.clientY;
+  return { x: (clientX - rect.left) / rect.width, y: (clientY - rect.top) / rect.height };
+}
+overlay.addEventListener('pointerdown', (e) => { drawing = true; const p = getRelCoords(e); startX = p.x; startY = p.y; roi = { x1: startX, y1: startY, x2: startX, y2: startY }; });
+overlay.addEventListener('pointermove', (e) => { if (!drawing) return; const p = getRelCoords(e); roi = { x1: Math.min(startX, p.x), y1: Math.min(startY, p.y), x2: Math.max(startX, p.x), y2: Math.max(startY, p.y) }; });
+overlay.addEventListener('pointerup', () => {
+  if (!drawing) return; drawing = false;
+  if ((roi.x2 - roi.x1) < 0.05 || (roi.y2 - roi.y1) < 0.05) roi = null;
+  localStorage.setItem('od_roi', JSON.stringify(roi));
+});
+
+function captureAndSend(box, area) {
+  const snap = document.createElement('canvas');
+  snap.width = overlay.width; snap.height = overlay.height;
+  const sCtx = snap.getContext('2d');
+  sCtx.drawImage(video, 0, 0, snap.width, snap.height);
+  sCtx.strokeStyle = '#00e676'; sCtx.lineWidth = 4;
+  sCtx.strokeRect(box.x, box.y, box.w, box.h);
+
+  if (savePhotos) {
+    const link = document.createElement('a');
+    link.download = 'detect_' + Date.now() + '.jpg';
+    link.href = snap.toDataURL('image/jpeg', 0.85);
+    link.click();
+  }
+  if (tgEnabled && tgToken && tgChatId) {
+    snap.toBlob((blob) => {
+      const fd = new FormData();
+      fd.append('chat_id', tgChatId);
+      fd.append('caption', '🚨 Обнаружен объект! Площадь: ' + area + ' px');
+      fd.append('photo', blob, 'alert.jpg');
+      fetch('https://api.' + 'telegram.org/bot' + tgToken + '/sendPhoto', { method: 'POST', body: fd }).catch(() => {});
+    }, 'image/jpeg', 0.85);
+  }
+}
+
+function processLoop() {
+  if (!running) return;
+  const pw = procCanvas.width, ph = procCanvas.height;
+  procCtx.drawImage(video, 0, 0, pw, ph);
+  const frame = procCtx.getImageData(0, 0, pw, ph).data;
+  const gray = new Uint8Array(pw * ph);
+
+  const rx1 = roi ? Math.floor(roi.x1 * pw) : 0;
+  const ry1 = roi ? Math.floor(roi.y1 * ph) : 0;
+  const rx2 = roi ? Math.floor(roi.x2 * pw) : pw;
+  const ry2 = roi ? Math.floor(roi.y2 * ph) : ph;
+
+  let changedCount = 0, minX = pw, minY = ph, maxX = 0, maxY = 0;
+
+  for (let y = 0; y < ph; y++) {
+    for (let x = 0; x < pw; x++) {
+      const idx = y * pw + x;
+      const pIdx = idx * 4;
+      const g = (frame[pIdx] * 0.299 + frame[pIdx + 1] * 0.587 + frame[pIdx + 2] * 0.114) | 0;
+      gray[idx] = g;
+      if (prevGray && x >= rx1 && x <= rx2 && y >= ry1 && y <= ry2) {
+        if (Math.abs(g - prevGray[idx]) > 30) {
+          changedCount++;
+          if (x < minX) minX = x; if (x > maxX) maxX = x;
+          if (y < minY) minY = y; if (y > maxY) maxY = y;
+        }
+      }
+    }
+  }
+  prevGray = gray;
+
+  ctx.clearRect(0, 0, overlay.width, overlay.height);
+  if (roi) {
+    ctx.strokeStyle = '#ffd600'; ctx.lineWidth = 3;
+    ctx.strokeRect(roi.x1 * overlay.width, roi.y1 * overlay.height, (roi.x2 - roi.x1) * overlay.width, (roi.y2 - roi.y1) * overlay.height);
+  }
+
+  const scaledArea = changedCount * 10;
+  if (scaledArea >= Number(minSizeEl.value) && maxX > minX && maxY > minY) {
+    const scaleX = overlay.width / pw, scaleY = overlay.height / ph;
+    const box = { x: minX * scaleX, y: minY * scaleY, w: (maxX - minX) * scaleX, h: (maxY - minY) * scaleY };
+    ctx.strokeStyle = '#00e676'; ctx.lineWidth = 4;
+    ctx.strokeRect(box.x, box.y, box.w, box.h);
+    ctx.fillStyle = 'rgba(0,0,0,0.7)'; ctx.fillRect(box.x, box.y - 26, 130, 24);
+    ctx.fillStyle = '#00e676'; ctx.font = 'bold 15px sans-serif';
+    ctx.fillText('Size: ' + scaledArea, box.x + 6, box.y - 8);
+
+    const now = Date.now();
+    if (now - lastAlertTime >= Number(coolEl.value) * 1000) {
+      lastAlertTime = now;
+      playAlertSound();
+      captureAndSend(box, scaledArea);
+    }
+  }
+  requestAnimationFrame(processLoop);
+}
+</script>
+</body>
+</html>
