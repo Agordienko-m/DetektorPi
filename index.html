@@ -143,7 +143,7 @@ updateButtons();
 // Управление вспышкой (фонариком)
 async function applyTorch(state) {
   if (!stream) return false;
-  const track = stream.getVideoTracks();
+  const track = stream.getVideoTracks()[0];
   if (!track) return false;
   try {
     await track.applyConstraints({ advanced: [{ torch: state }] });
@@ -169,7 +169,7 @@ minSizeEl.oninput = () => { document.getElementById('sizeVal').textContent = min
 coolEl.oninput = () => { document.getElementById('coolVal').textContent = coolEl.value; localStorage.setItem('od_cool', coolEl.value); };
 
 document.getElementById('soundInput').onchange = (e) => {
-  const file = e.target.files;
+  const file = e.target.files[0];
   if (file) {
     customSoundUrl = URL.createObjectURL(file);
     document.getElementById('customAudio').src = customSoundUrl;
@@ -255,8 +255,8 @@ document.getElementById('btnCam').onclick = () => {
 let drawing = false, startX = 0, startY = 0;
 function getRelCoords(e) {
   const rect = overlay.getBoundingClientRect();
-  const clientX = e.touches ? e.touches.clientX : e.clientX;
-  const clientY = e.touches ? e.touches.clientY : e.clientY;
+  const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+  const clientY = e.touches ? e.touches[0].clientY : e.clientY;
   return { x: (clientX - rect.left) / rect.width, y: (clientY - rect.top) / rect.height };
 }
 overlay.addEventListener('pointerdown', (e) => { drawing = true; const p = getRelCoords(e); startX = p.x; startY = p.y; roi = { x1: startX, y1: startY, x2: startX, y2: startY }; });
@@ -355,3 +355,4 @@ function processLoop() {
 </script>
 </body>
 </html>
+
