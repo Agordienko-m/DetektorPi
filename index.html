@@ -17,12 +17,15 @@
   button.active { background: #004d26; border-color: #00e676; color: #00e676; }
   button.primary { background: #00c853; color: #000; border: none; grid-column: span 2; font-size: 16px; }
   button.primary.stop { background: #ff5252; color: #fff; }
+  button.blackout-btn { background: #000; border-color: #555; color: #bbb; grid-column: span 2; }
   .sliders { width: 100%; max-width: 540px; background: #1e1e1e; padding: 10px 14px; border-radius: 8px; margin-top: 10px; }
   .slider-row { display: flex; flex-direction: column; margin-bottom: 8px; }
   .slider-row:last-child { margin-bottom: 0; }
   .slider-header { display: flex; justify-content: space-between; font-size: 13px; color: #ccc; margin-bottom: 4px; }
   input[type=range] { width: 100%; accent-color: #00e676; }
   .status { margin-top: 8px; font-size: 12px; color: #888; text-align: center; }
+  #blackoutCurtain { display: none; position: fixed; top: 0; left: 0; width: 100vw; height: 100vh; background: #000000; z-index: 9999; flex-direction: column; justify-content: center; align-items: center; user-select: none; }
+  #blackoutHint { color: #222; font-size: 14px; text-align: center; padding: 20px; }
 </style>
 </head>
 <body>
@@ -33,6 +36,7 @@
 </div>
 <div class="controls">
   <button id="btnStart" class="primary">▶ Запустить камеру</button>
+  <button id="btnBlackout" class="blackout-btn">🌑 Чёрный экран (Экономия заряда)</button>
   <button id="btnCam">🔄 Камера: Задняя</button>
   <button id="btnReset">🔲 Сброс зоны</button>
   <label class="btn">🎵 Выбрать звук<input type="file" id="soundInput" accept="audio/*" hidden></label>
@@ -51,6 +55,7 @@
   </div>
 </div>
 <div class="status" id="statusText">Готов к работе. Нажмите «Запустить камеру».</div>
+<div id="blackoutCurtain"><div id="blackoutHint">Режим чёрного экрана активен.<br>Нажмите дважды по экрану, чтобы вернуться.</div></div>
 <audio id="customAudio"></audio>
 <script>
 const video = document.getElementById('video');
@@ -67,6 +72,25 @@ let tgEnabled = localStorage.getItem('od_tg_on') === 'true';
 let tgToken = localStorage.getItem('od_tg_token') || '';
 let tgChatId = localStorage.getItem('od_tg_chat') || '';
 let customSoundUrl = null;
+
+const curtain = document.getElementById('blackoutCurtain');
+let lastTapTime = 0;
+document.getElementById('btnBlackout').onclick = () => {
+  curtain.style.display = 'flex';
+  if (document.documentElement.requestFullscreen) {
+    document.documentElement.requestFullscreen().catch(() => {});
+  }
+};
+curtain.addEventListener('pointerdown', () => {
+  const now = Date.now();
+  if (now - lastTapTime < 400) {
+    curtain.style.display = 'none';
+    if (document.fullscreenElement && document.exitFullscreen) {
+      document.exitFullscreen().catch(() => {});
+    }
+  }
+  lastTapTime = now;
+});
 
 const minSizeEl = document.getElementById('minSize');
 const coolEl = document.getElementById('cooldown');
@@ -90,7 +114,7 @@ minSizeEl.oninput = () => { document.getElementById('sizeVal').textContent = min
 coolEl.oninput = () => { document.getElementById('coolVal').textContent = coolEl.value; localStorage.setItem('od_cool', coolEl.value); };
 
 document.getElementById('soundInput').onchange = (e) => {
-  const file = e.target.files;
+  const file = e.target.files[0];
   if (file) {
     customSoundUrl = URL.createObjectURL(file);
     document.getElementById('customAudio').src = customSoundUrl;
@@ -130,7 +154,6 @@ document.getElementById('btnTg').onclick = () => {
   localStorage.setItem('od_tg_on', 'true');
   updateButtons();
 };
-
 async function startCamera() {
   if (stream) stream.getTracks().forEach(t => t.stop());
   prevGray = null;
@@ -169,12 +192,11 @@ document.getElementById('btnCam').onclick = () => {
   if (running) startCamera();
 };
 
-// Выделение зоны пальцем / мышкой
 let drawing = false, startX = 0, startY = 0;
 function getRelCoords(e) {
   const rect = overlay.getBoundingClientRect();
-  const clientX = e.touches ? e.touches.clientX : e.clientX;
-  const clientY = e.touches ? e.touches.clientY : e.clientY;
+  const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+  const clientY = e.touches ? e.touches[0].clientY : e.clientY;
   return { x: (clientX - rect.left) / rect.width, y: (clientY - rect.top) / rect.height };
 }
 overlay.addEventListener('pointerdown', (e) => { drawing = true; const p = getRelCoords(e); startX = p.x; startY = p.y; roi = { x1: startX, y1: startY, x2: startX, y2: startY }; });
@@ -241,21 +263,25 @@ function processLoop() {
   }
   prevGray = gray;
 
-  ctx.clearRect(0, 0, overlay.width, overlay.height);
-  if (roi) {
-    ctx.strokeStyle = '#ffd600'; ctx.lineWidth = 3;
-    ctx.strokeRect(roi.x1 * overlay.width, roi.y1 * overlay.height, (roi.x2 - roi.x1) * overlay.width, (roi.y2 - roi.y1) * overlay.height);
+  if (curtain.style.display !== 'flex') {
+    ctx.clearRect(0, 0, overlay.width, overlay.height);
+    if (roi) {
+      ctx.strokeStyle = '#ffd600'; ctx.lineWidth = 3;
+      ctx.strokeRect(roi.x1 * overlay.width, roi.y1 * overlay.height, (roi.x2 - roi.x1) * overlay.width, (roi.y2 - roi.y1) * overlay.height);
+    }
   }
 
   const scaledArea = changedCount * 10;
   if (scaledArea >= Number(minSizeEl.value) && maxX > minX && maxY > minY) {
     const scaleX = overlay.width / pw, scaleY = overlay.height / ph;
     const box = { x: minX * scaleX, y: minY * scaleY, w: (maxX - minX) * scaleX, h: (maxY - minY) * scaleY };
-    ctx.strokeStyle = '#00e676'; ctx.lineWidth = 4;
-    ctx.strokeRect(box.x, box.y, box.w, box.h);
-    ctx.fillStyle = 'rgba(0,0,0,0.7)'; ctx.fillRect(box.x, box.y - 26, 130, 24);
-    ctx.fillStyle = '#00e676'; ctx.font = 'bold 15px sans-serif';
-    ctx.fillText('Size: ' + scaledArea, box.x + 6, box.y - 8);
+    if (curtain.style.display !== 'flex') {
+      ctx.strokeStyle = '#00e676'; ctx.lineWidth = 4;
+      ctx.strokeRect(box.x, box.y, box.w, box.h);
+      ctx.fillStyle = 'rgba(0,0,0,0.7)'; ctx.fillRect(box.x, box.y - 26, 130, 24);
+      ctx.fillStyle = '#00e676'; ctx.font = 'bold 15px sans-serif';
+      ctx.fillText('Size: ' + scaledArea, box.x + 6, box.y - 8);
+    }
 
     const now = Date.now();
     if (now - lastAlertTime >= Number(coolEl.value) * 1000) {
