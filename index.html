@@ -9,12 +9,13 @@
   body { margin: 0; background: #121212; color: #fff; display: flex; flex-direction: column; align-items: center; padding: 10px; }
   h3 { margin: 5px 0 10px; font-size: 18px; color: #00e676; }
   .video-box { position: relative; width: 100%; max-width: 540px; background: #000; border-radius: 10px; overflow: hidden; border: 2px solid #333; touch-action: none; }
-  video { display: block; width: 100%; height: auto; }
+  video#video { display: block; width: 100%; height: auto; }
   canvas#overlay { position: absolute; top: 0; left: 0; width: 100%; height: 100%; }
   .controls { width: 100%; max-width: 540px; display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; margin-top: 10px; }
   button, label.btn { background: #262626; color: #fff; border: 1px solid #444; padding: 12px 8px; border-radius: 8px; font-size: 14px; font-weight: 600; text-align: center; cursor: pointer; user-select: none; }
   button:active { background: #383838; }
   button.active { background: #004d26; border-color: #00e676; color: #00e676; }
+  button.torch-on { background: #4d3b00; border-color: #ffd600; color: #ffd600; }
   button.primary { background: #00c853; color: #000; border: none; grid-column: span 2; font-size: 16px; }
   button.primary.stop { background: #ff5252; color: #fff; }
   button.blackout-btn { background: #000; border-color: #555; color: #bbb; grid-column: span 2; }
@@ -38,11 +39,12 @@
   <button id="btnStart" class="primary">▶ Запустить камеру</button>
   <button id="btnBlackout" class="blackout-btn">🌑 Чёрный экран (Экономия заряда)</button>
   <button id="btnCam">🔄 Камера: Задняя</button>
+  <button id="btnTorch">🔦 Фонарик: ВЫКЛ</button>
   <button id="btnReset">🔲 Сброс зоны</button>
   <label class="btn">🎵 Выбрать звук<input type="file" id="soundInput" accept="audio/*" hidden></label>
   <button id="btnSave">💾 Фото: ВЫКЛ</button>
   <button id="btnTg">✈️ Telegram: ВЫКЛ</button>
-  <button id="btnTestSound">🔊 Тест звука</button>
+  <button id="btnTestSound" style="grid-column: span 2;">🔊 Тест звука</button>
 </div>
 <div class="sliders">
   <div class="slider-row">
@@ -65,7 +67,7 @@ const procCanvas = document.createElement('canvas');
 const procCtx = procCanvas.getContext('2d', { willReadFrequently: true });
 
 let stream = null, running = false, facingMode = 'environment';
-let prevGray = null, lastAlertTime = 0, wakeLock = null;
+let prevGray = null, lastAlertTime = 0, wakeLock = null, torchOn = false;
 let roi = JSON.parse(localStorage.getItem('od_roi') || 'null');
 let savePhotos = localStorage.getItem('od_save') === 'true';
 let tgEnabled = localStorage.getItem('od_tg_on') === 'true';
@@ -73,6 +75,31 @@ let tgToken = localStorage.getItem('od_tg_token') || '';
 let tgChatId = localStorage.getItem('od_tg_chat') || '';
 let customSoundUrl = null;
 
+// Программный анти-сон для старых Android (невидимое видео 2x2 пикселя)
+let noSleepVideo = null;
+function enableLegacyNoSleep() {
+  try {
+    if (!noSleepVideo) {
+      const c = document.createElement('canvas');
+      c.width = 2; c.height = 2;
+      const cCtx = c.getContext('2d');
+      cCtx.fillRect(0, 0, 2, 2);
+      noSleepVideo = document.createElement('video');
+      noSleepVideo.setAttribute('playsinline', '');
+      noSleepVideo.muted = true;
+      noSleepVideo.loop = true;
+      noSleepVideo.style.cssText = 'position:fixed;width:1px;height:1px;opacity:0.01;pointer-events:none;';
+      noSleepVideo.srcObject = c.captureStream(1);
+      document.body.appendChild(noSleepVideo);
+    }
+    noSleepVideo.play().catch(() => {});
+  } catch (e) {}
+}
+function disableLegacyNoSleep() {
+  if (noSleepVideo) { noSleepVideo.pause(); }
+}
+
+// Логика чёрного экрана
 const curtain = document.getElementById('blackoutCurtain');
 let lastTapTime = 0;
 document.getElementById('btnBlackout').onclick = () => {
@@ -106,15 +133,43 @@ function updateButtons() {
   const bTg = document.getElementById('btnTg');
   bTg.textContent = tgEnabled ? '✈️ Telegram: ВКЛ' : '✈️ Telegram: ВЫКЛ';
   bTg.classList.toggle('active', tgEnabled);
+  const bTorch = document.getElementById('btnTorch');
+  bTorch.textContent = torchOn ? '🔦 Фонарик: ВКЛ' : '🔦 Фонарик: ВЫКЛ';
+  bTorch.classList.toggle('torch-on', torchOn);
   document.getElementById('btnCam').textContent = facingMode === 'environment' ? '🔄 Камера: Задняя' : '🔄 Камера: Фронт';
 }
 updateButtons();
+
+// Управление вспышкой (фонариком)
+async function applyTorch(state) {
+  if (!stream) return false;
+  const track = stream.getVideoTracks();
+  if (!track) return false;
+  try {
+    await track.applyConstraints({ advanced: [{ torch: state }] });
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
+document.getElementById('btnTorch').onclick = async () => {
+  if (!running) { alert('Сначала запустите камеру!'); return; }
+  const nextState = !torchOn;
+  const ok = await applyTorch(nextState);
+  if (ok) {
+    torchOn = nextState;
+    updateButtons();
+  } else {
+    alert('Вспышка не поддерживается на этой камере или в данном браузере.');
+  }
+};
 
 minSizeEl.oninput = () => { document.getElementById('sizeVal').textContent = minSizeEl.value; localStorage.setItem('od_size', minSizeEl.value); };
 coolEl.oninput = () => { document.getElementById('coolVal').textContent = coolEl.value; localStorage.setItem('od_cool', coolEl.value); };
 
 document.getElementById('soundInput').onchange = (e) => {
-  const file = e.target.files[0];
+  const file = e.target.files;
   if (file) {
     customSoundUrl = URL.createObjectURL(file);
     document.getElementById('customAudio').src = customSoundUrl;
@@ -138,7 +193,6 @@ function playAlertSound() {
   }
 }
 document.getElementById('btnTestSound').onclick = playAlertSound;
-
 document.getElementById('btnSave').onclick = () => { savePhotos = !savePhotos; localStorage.setItem('od_save', savePhotos); updateButtons(); };
 document.getElementById('btnReset').onclick = () => { roi = null; localStorage.removeItem('od_roi'); };
 
@@ -168,8 +222,10 @@ async function startCamera() {
     running = true;
     const btn = document.getElementById('btnStart');
     btn.textContent = '⏹ Остановить'; btn.classList.add('stop');
-    document.getElementById('statusText').textContent = 'Слежение активно...';
+    document.getElementById('statusText').textContent = 'Слежение активно (анти-сон включён)...';
+    enableLegacyNoSleep();
     if ('wakeLock' in navigator) { try { wakeLock = await navigator.wakeLock.request('screen'); } catch (e) {} }
+    if (torchOn) { const ok = await applyTorch(true); if (!ok) { torchOn = false; updateButtons(); } }
     requestAnimationFrame(processLoop);
   } catch (err) {
     alert('Ошибка доступа к камере: ' + err.message);
@@ -178,6 +234,9 @@ async function startCamera() {
 
 function stopCamera() {
   running = false;
+  torchOn = false;
+  updateButtons();
+  disableLegacyNoSleep();
   if (stream) stream.getTracks().forEach(t => t.stop());
   if (wakeLock) { wakeLock.release().catch(() => {}); wakeLock = null; }
   const btn = document.getElementById('btnStart');
@@ -188,6 +247,7 @@ function stopCamera() {
 document.getElementById('btnStart').onclick = () => running ? stopCamera() : startCamera();
 document.getElementById('btnCam').onclick = () => {
   facingMode = facingMode === 'environment' ? 'user' : 'environment';
+  if (facingMode === 'user') torchOn = false;
   updateButtons();
   if (running) startCamera();
 };
@@ -195,8 +255,8 @@ document.getElementById('btnCam').onclick = () => {
 let drawing = false, startX = 0, startY = 0;
 function getRelCoords(e) {
   const rect = overlay.getBoundingClientRect();
-  const clientX = e.touches ? e.touches[0].clientX : e.clientX;
-  const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+  const clientX = e.touches ? e.touches.clientX : e.clientX;
+  const clientY = e.touches ? e.touches.clientY : e.clientY;
   return { x: (clientX - rect.left) / rect.width, y: (clientY - rect.top) / rect.height };
 }
 overlay.addEventListener('pointerdown', (e) => { drawing = true; const p = getRelCoords(e); startX = p.x; startY = p.y; roi = { x1: startX, y1: startY, x2: startX, y2: startY }; });
